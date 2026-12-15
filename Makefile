@@ -1,4 +1,5 @@
 CPPFLAGS += -I./sqlite
+CFLAGS += -std=c23
 BUILD_DIR = build
 
 $(BUILD_DIR)/main: $(BUILD_DIR)/main.o $(BUILD_DIR)/sqlite/sqlite3.o
