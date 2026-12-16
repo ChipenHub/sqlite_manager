@@ -1,1 +1,4 @@
 -I./sqlite
+-I./libevent/include
+-I./libevent/build/include
+-std=c23
