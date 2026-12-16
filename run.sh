@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
 
-set -e
-cd -- "$(dirname -- "$0")"
 make build/main
-exec ./build/main
+STUDENT_ADMIN_USER='admin' STUDENT_ADMIN_PASSWORD='111' exec ./build/main
