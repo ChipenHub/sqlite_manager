@@ -8,4 +8,16 @@
         <h1>student manager</h1>
         <p>welcome to student manager.</p>
     </body>
+
+
+    <button id="add_class" type="button">new class</button>
+    <script>
+        const btn = document.querySelector("#add_class");
+        btn.addEventListener("click", () => {
+            btn.textContent = "You clicked the button...";
+            setTimeout(() => {
+                btn.textContent = "new class";
+            }, 1000);
+        });
+    </script>
 </html>

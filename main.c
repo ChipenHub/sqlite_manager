@@ -69,12 +69,49 @@ int mngr_create_database(const char *database,
 // }
 // 
 // 
-// int mngr_print_classes(const char *database) {
-//     char *sql = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name";
-//     return sqlite3_exec(db, sql, mngr_print, 0, NULL);
-// }
 
-static void server(struct evhttp_request *req, void *arg) {
+void mngr_get_classes(struct evhttp_request *req,
+        void *arg) {
+    char *sql = "select json_group_array(name order by name) "
+        "from sqlite_schema "
+        "where type = 'table' and name not glob 'sqlite_*'";
+
+    sqlite3_stmt *stmt = NULL;
+    struct evbuffer *body = NULL;
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) !=
+            SQLITE_OK ||
+            sqlite3_step(stmt) != SQLITE_ROW) {
+        fprintf(stderr, "List classes failed: %s\n", sqlite3_errmsg(db));
+        goto fail;
+    }
+
+    const unsigned char *json = sqlite3_column_text(stmt, 0);
+    fprintf(stdout, "%s", json);
+    fflush(stdout);
+
+    body = evbuffer_new();
+    if (!body || !json ||
+            evbuffer_add(body, json, sqlite3_column_bytes(stmt, 0)) < 0) {
+        goto fail;
+    }
+
+    evhttp_add_header(evhttp_request_get_output_headers(req),
+            "Content-Type", "application/json; charset=utf-8");
+    evhttp_send_reply(req, 200, "OK", body);
+    evbuffer_free(body);
+    sqlite3_finalize(stmt);
+    return;
+
+fail:
+    if (body) evbuffer_free(body);
+    sqlite3_finalize(stmt);
+    evhttp_send_error(req, 500, "Could not load classes");
+    return;
+}
+
+
+static void root_cb(struct evhttp_request *req, void *arg) {
     (void)arg;
     struct evbuffer *body = evbuffer_new();
     if (!body) {
@@ -140,7 +177,8 @@ int main() {
         goto http_fail;
     }
 
-    evhttp_set_gencb(http, server, NULL);
+    evhttp_set_gencb(http, root_cb, NULL);
+    evhttp_set_cb(http, "/api/classes", mngr_get_classes, NULL);
     rc = evhttp_bind_socket(http, "127.0.0.1", 8080);
     if (rc == 0) rc = event_base_dispatch(base);
 
