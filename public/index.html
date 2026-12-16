@@ -1,23 +1,42 @@
 <!doctype html>
-<html>
-    <head>
-        <meta charset = "utf-8">
-        <title>student manager</title>
-    </head>
-    <body>
-        <h1>student manager</h1>
-        <p>welcome to student manager.</p>
-    </body>
-
-
-    <button id="add_class" type="button">new class</button>
-    <script>
-        const btn = document.querySelector("#add_class");
-        btn.addEventListener("click", () => {
-            btn.textContent = "You clicked the button...";
-            setTimeout(() => {
-                btn.textContent = "new class";
-            }, 1000);
-        });
-    </script>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Student Manager</title>
+    <style>
+        body { max-width: 60rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.55 system-ui, sans-serif; color: #1e293b; }
+        nav { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0; }
+        form, #filters { display: flex; gap: .75rem; align-items: end; flex-wrap: wrap; margin: 1rem 0; }
+        form[hidden], [hidden] { display: none !important; }
+        label { display: grid; gap: .25rem; }
+        input, button, select { font: inherit; padding: .35rem .6rem; }
+        button { cursor: pointer; }
+        button[aria-current="page"] { background: #1e40af; color: white; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { text-align: left; padding: .55rem; border-bottom: 1px solid #cbd5e1; }
+        td button { margin-right: .4rem; }
+        #message { color: #9f1239; }
+        .table-wrap { overflow: auto; }
+    </style>
+    <script src="/app.js" defer></script>
+</head>
+<body>
+    <h1>Student Manager</h1>
+    <p id="message" role="status"></p>
+    <form id="login" method="post" hidden>
+        <label>Username <input name="username" autocomplete="username" maxlength="64" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <button type="submit">Sign in</button>
+    </form>
+    <main id="workspace" hidden>
+        <span id="identity"></span> <button id="logout" type="button">Sign out</button>
+        <nav id="modules" aria-label="Management modules"></nav>
+        <h2 id="section"></h2>
+        <form id="editor" method="post"></form>
+        <div id="filters" hidden></div>
+        <div class="table-wrap"><table id="records" aria-labelledby="section"></table></div>
+    </main>
+    <noscript>Enable JavaScript to use Student Manager.</noscript>
+</body>
 </html>

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
 
+set -e
+cd -- "$(dirname -- "$0")"
 make build/main
-./build/main
+exec ./build/main
