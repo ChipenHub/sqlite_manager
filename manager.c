@@ -317,6 +317,22 @@ static void write_record(sqlite3 *db, struct evhttp_request *req, const struct r
     sqlite3_finalize(stmt);
 }
 
+/* Supported HTTP methods and URI paths:
+ * POST                /api/login
+ * POST                /api/logout
+ * GET                 /api/me
+ * GET, POST           /api/classes
+ * PUT, DELETE         /api/classes/{id}
+ * GET, POST           /api/students
+ * PUT, DELETE         /api/students/{id}
+ * GET, POST           /api/courses
+ * PUT, DELETE         /api/courses/{id}
+ * GET, POST           /api/grades
+ * PUT, DELETE         /api/grades/{id}
+ * GET, POST           /api/admins
+ * PUT, DELETE         /api/admins/{id}
+ * {id} is a positive decimal record ID. GET on a record URI is not supported.
+ */
 void manager_api(sqlite3 *db, struct evhttp_request *req, const char *path) {
     enum evhttp_cmd_type method = evhttp_request_get_command(req);
     if (method == EVHTTP_REQ_POST || method == EVHTTP_REQ_PUT || method == EVHTTP_REQ_DELETE) {
