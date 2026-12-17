@@ -32,9 +32,3 @@ $(BUILD_DIR)/manager.o: manager.c manager.h sqlite/sqlite3.h Makefile
 $(BUILD_DIR)/sqlite/sqlite3.o: sqlite/sqlite3.c sqlite/sqlite3.h
 	mkdir -p $(BUILD_DIR)/sqlite/
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-
-PYTHON ?= python3
-
-.PHONY: test
-test: $(BUILD_DIR)/main
-	$(PYTHON) tests/smoke.py

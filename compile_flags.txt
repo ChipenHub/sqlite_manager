@@ -1,4 +1,5 @@
 -I./sqlite
 -I./libevent/include
 -I./libevent/build/include
+-I/opt/homebrew/opt/openssl@3/include
 -std=c23

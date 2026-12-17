@@ -1,5 +1,4 @@
 #include <errno.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,8 +13,6 @@
 #define HASH_LEN 32
 #define TOKEN_LEN 32
 #define SESSION_AGE "28800"
-#define MAX_FIELDS 3
-#define MAX_ID 9007199254740991LL
 
 static void json_reply(struct evhttp_request *req, int status, const char *json) {
     struct evbuffer *body = evbuffer_new();
@@ -39,7 +36,10 @@ void manager_error(struct evhttp_request *req, int status, const char *message) 
 }
 
 static void db_error(sqlite3 *db, struct evhttp_request *req) {
-    if (sqlite3_errcode(db) == SQLITE_CONSTRAINT) {
+    int code = sqlite3_extended_errcode(db);
+    if (code == SQLITE_CONSTRAINT_NOTNULL || code == SQLITE_CONSTRAINT_CHECK || code == SQLITE_CONSTRAINT_DATATYPE) {
+        manager_error(req, 400, "Missing or invalid request fields");
+    } else if (sqlite3_errcode(db) == SQLITE_CONSTRAINT) {
         manager_error(req, 409, "Duplicate record, missing reference, or record still in use");
     } else {
         fprintf(stderr, "Database operation failed: %s\n", sqlite3_errmsg(db));
@@ -63,11 +63,6 @@ static int bind_password(sqlite3_stmt *stmt, const char *password) {
     return ok;
 }
 
-static int valid_text(const char *text, int length, int min, int max) {
-    return text && length >= min && length <= max && (int)strlen(text) == length &&
-        text[strspn(text, " \t\r\n")] != '\0';
-}
-
 int manager_bootstrap(sqlite3 *db) {
     sqlite3_stmt *stmt = NULL;
     int rc = sqlite3_prepare_v2(db, "SELECT 1 FROM admins LIMIT 1", -1, &stmt, NULL);
@@ -79,9 +74,8 @@ int manager_bootstrap(sqlite3 *db) {
     const char *username = getenv("STUDENT_ADMIN_USER");
     const char *password = getenv("STUDENT_ADMIN_PASSWORD");
     if (!username) username = "admin";
-    if (!valid_text(username, (int)strlen(username), 1, 64) || !password ||
-        !valid_text(password, (int)strlen(password), 1, 128)) {
-        fprintf(stderr, "Set STUDENT_ADMIN_PASSWORD (12–128 bytes) before first launch. The default username is admin.\n");
+    if (!*username || !password || !*password || strlen(password) > 128) {
+        fprintf(stderr, "Set STUDENT_ADMIN_PASSWORD (1–128 bytes) before first launch. The default username is admin.\n");
         return 0;
     }
     stmt = NULL;
@@ -98,111 +92,95 @@ fail:
     return 0;
 }
 
-enum field_type { TEXT, ID, SCORE, ROLE, PASSWORD };
-struct field { const char *name; enum field_type type; int max; };
 struct resource {
-    const char *name;
-    struct field fields[MAX_FIELDS];
-    const char *list, *insert, *update, *remove;
+    const char *name, *list, *insert, *update, *remove;
 };
 
 #define LIST(select) "SELECT json_group_array(json(item)) FROM (" select ")"
 static const struct resource resources[] = {
-    {"classes", {{"name", TEXT, 100}},
+    {"classes",
         LIST("SELECT json_object('id',id,'name',name) item FROM classes ORDER BY name, id"),
-        "INSERT INTO classes(name) VALUES(:name)",
-        "UPDATE classes SET name=:name WHERE id=:id",
+        "INSERT INTO classes(name) VALUES(@name)",
+        "UPDATE classes SET name=@name WHERE id=:id",
         "DELETE FROM classes WHERE id=:id"},
-    {"students", {{"student_no", TEXT, 64}, {"name", TEXT, 100}, {"class_id", ID, 0}},
+    {"students",
         LIST("SELECT json_object('id',s.id,'student_no',s.student_no,'name',s.name,"
              "'class_id',s.class_id,'class_name',c.name) item FROM students s"
              " JOIN classes c ON c.id=s.class_id ORDER BY s.student_no, s.id"),
-        "INSERT INTO students(student_no,name,class_id) VALUES(:student_no,:name,:class_id)",
-        "UPDATE students SET student_no=:student_no,name=:name,class_id=:class_id WHERE id=:id",
+        "INSERT INTO students(student_no,name,class_id) VALUES(@student_no,@name,@class_id)",
+        "UPDATE students SET student_no=@student_no,name=@name,class_id=@class_id WHERE id=:id",
         "DELETE FROM students WHERE id=:id"},
-    {"courses", {{"code", TEXT, 64}, {"name", TEXT, 100}},
+    {"courses",
         LIST("SELECT json_object('id',id,'code',code,'name',name) item FROM courses ORDER BY code, id"),
-        "INSERT INTO courses(code,name) VALUES(:code,:name)",
-        "UPDATE courses SET code=:code,name=:name WHERE id=:id",
+        "INSERT INTO courses(code,name) VALUES(@code,@name)",
+        "UPDATE courses SET code=@code,name=@name WHERE id=:id",
         "DELETE FROM courses WHERE id=:id"},
-    {"grades", {{"student_id", ID, 0}, {"course_id", ID, 0}, {"score", SCORE, 0}},
+    {"grades",
         LIST("SELECT json_object('id',g.id,'student_id',g.student_id,'course_id',g.course_id,"
              "'score',g.score,'student_no',s.student_no,'student_name',s.name,"
              "'course_code',c.code,'course_name',c.name) item FROM grades g"
              " JOIN students s ON s.id=g.student_id JOIN courses c ON c.id=g.course_id"
              " ORDER BY s.student_no, c.code, g.id"),
-        "INSERT INTO grades(student_id,course_id,score) VALUES(:student_id,:course_id,:score)",
-        "UPDATE grades SET student_id=:student_id,course_id=:course_id,score=:score WHERE id=:id",
+        "INSERT INTO grades(student_id,course_id,score) VALUES(@student_id,@course_id,@score)",
+        "UPDATE grades SET student_id=@student_id,course_id=@course_id,score=@score WHERE id=:id",
         "DELETE FROM grades WHERE id=:id"},
-    {"admins", {{"username", TEXT, 64}, {"role", ROLE, 0}, {"password", PASSWORD, 128}},
+    {"admins",
         LIST("SELECT json_object('id',id,'username',username,'role',role) item FROM admins ORDER BY username, id"),
-        "INSERT INTO admins(username,role,salt,password_hash) VALUES(:username,:role,:salt,:hash)",
-        "UPDATE admins SET username=:username,role=:role,salt=coalesce(:salt,salt),"
+        "INSERT INTO admins(username,role,salt,password_hash) VALUES(@username,@role,:salt,:hash)",
+        "UPDATE admins SET username=@username,role=@role,salt=coalesce(:salt,salt),"
         " password_hash=coalesce(:hash,password_hash) WHERE id=:id",
         "DELETE FROM admins WHERE id=:id"},
 };
 #undef LIST
 
-static int valid_field(const struct field *field, sqlite3_value *value, int login) {
-    int type = sqlite3_value_type(value);
-    if (field->type == ID)
-        return type == SQLITE_INTEGER && sqlite3_value_int64(value) > 0 && sqlite3_value_int64(value) <= MAX_ID;
-    if (field->type == SCORE) {
-        double n = sqlite3_value_double(value);
-        return (type == SQLITE_INTEGER || type == SQLITE_FLOAT) && n >= 0 && n <= 100;
-    }
-    if (type != SQLITE_TEXT) return 0;
-    const char *text = (const char *)sqlite3_value_text(value);
-    if (field->type == ROLE)
-        return valid_text(text, sqlite3_value_bytes(value), 1, 6) &&
-            (!strcmp(text, "owner") || !strcmp(text, "editor") || !strcmp(text, "viewer"));
-    return valid_text(text, sqlite3_value_bytes(value), field->type == PASSWORD && !login ? 12 : 1, field->max);
-}
-
-static void free_fields(sqlite3_value **values) {
-    for (int i = 0; i < MAX_FIELDS; i++) sqlite3_value_free(values[i]);
-}
-
-static int read_fields(sqlite3 *db, struct evhttp_request *req, const struct field *fields,
-        sqlite3_value **values, int optional_password, int login) {
+// Bind JSON fields to @parameters. Parameters starting with : are set by the server.
+static int bind_form(struct evhttp_request *req, sqlite3_stmt *target, int self) {
     struct evbuffer *body = evhttp_request_get_input_buffer(req);
-    size_t length = evbuffer_get_length(body);
-    const unsigned char *json = evbuffer_pullup(body, -1);
-    sqlite3_stmt *stmt = NULL;
-    if (!length || !json || memchr(json, '\0', length)) goto invalid;
-    // Pass NULL to json_each for invalid JSON or a non-object root.
-    if (sqlite3_prepare_v2(db,
-            "WITH input AS (SELECT CASE WHEN json_valid(?1) THEN"
-            " CASE WHEN json_type(?1)='object' THEN ?1 END END obj)"
-            " SELECT key, type, atom FROM input, json_each(obj) WHERE obj IS NOT NULL",
-            -1, &stmt, NULL) != SQLITE_OK ||
-        sqlite3_bind_text(stmt, 1, (const char *)json, (int)length, SQLITE_STATIC) != SQLITE_OK) goto failed;
-    int rc;
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-        const char *key = (const char *)sqlite3_column_text(stmt, 0);
-        if (!key || (int)strlen(key) != sqlite3_column_bytes(stmt, 0)) goto invalid;
-        int i = 0;
-        while (i < MAX_FIELDS && fields[i].name && strcmp(key, fields[i].name)) i++;
-        if (i == MAX_FIELDS || !fields[i].name || values[i]) goto invalid;
-        const char *type = (const char *)sqlite3_column_text(stmt, 1);
-        if (!type || !strcmp(type, "true") || !strcmp(type, "false") ||
-            !valid_field(&fields[i], sqlite3_column_value(stmt, 2), login)) goto invalid;
-        values[i] = sqlite3_value_dup(sqlite3_column_value(stmt, 2));
-        if (!values[i]) goto failed;
+    const char *json = (const char *)evbuffer_pullup(body, -1);
+    int length = (int)evbuffer_get_length(body);
+    sqlite3_stmt *form = NULL;
+    int status = 400;
+    if (!json || memchr(json, '\0', length)) goto done;
+    if (sqlite3_prepare_v2(sqlite3_db_handle(target),
+            "SELECT '@' || key, CASE WHEN type IN ('text','integer','real') THEN atom END"
+            " FROM json_each(?) WHERE typeof(key)='text'",
+            -1, &form, NULL) != SQLITE_OK ||
+        sqlite3_bind_text(form, 1, json, length, SQLITE_STATIC) != SQLITE_OK) {
+        status = 500;
+        goto done;
     }
-    if (rc != SQLITE_DONE) goto failed;
-    for (int i = 0; i < MAX_FIELDS && fields[i].name; i++)
-        if (!values[i] && !(optional_password && fields[i].type == PASSWORD)) goto invalid;
-    sqlite3_finalize(stmt);
-    return 1;
-invalid:
-    sqlite3_finalize(stmt);
-    manager_error(req, 400, "Missing or invalid request fields");
-    return 0;
-failed:
-    sqlite3_finalize(stmt);
-    manager_error(req, 500, "Could not process request data");
-    return 0;
+
+    int rc;
+    while ((rc = sqlite3_step(form)) == SQLITE_ROW) {
+        const char *name = (const char *)sqlite3_column_text(form, 0);
+        sqlite3_value *value = sqlite3_column_value(form, 1);
+        int type = sqlite3_value_type(value);
+        const char *text = type == SQLITE_TEXT ? (const char *)sqlite3_value_text(value) : NULL;
+        if (!name || strlen(name) != (size_t)sqlite3_column_bytes(form, 0) || type == SQLITE_NULL) goto done;
+        if (type == SQLITE_TEXT && (!text || !*text || strlen(text) != (size_t)sqlite3_value_bytes(value))) goto done;
+
+        if (self && !strcmp(name, "@role") && (!text || strcmp(text, "owner"))) {
+            status = 403;
+            goto done;
+        }
+        if (!strcmp(name, "@password") && sqlite3_bind_parameter_index(target, ":hash")) {
+            if (!text || strlen(text) < 3 || strlen(text) > 128) goto done;
+            if (!bind_password(target, text)) { status = 500; goto done; }
+            continue;
+        }
+
+        int index = sqlite3_bind_parameter_index(target, name);
+        if (!index) goto done;
+        if (sqlite3_bind_value(target, index, value) != SQLITE_OK) { status = 500; goto done; }
+    }
+    if (rc == SQLITE_DONE) status = 0;
+
+done:
+    sqlite3_finalize(form);
+    if (status == 403) manager_error(req, 403, "You cannot change your own role");
+    else if (status == 400) manager_error(req, 400, "Missing or invalid request fields");
+    else if (status) manager_error(req, 500, "Could not process request data");
+    return !status;
 }
 
 struct identity { sqlite3_int64 id; char role[7]; };
@@ -256,32 +234,34 @@ static int start_session(sqlite3 *db, struct evhttp_request *req, sqlite3_int64 
 }
 
 static void login(sqlite3 *db, struct evhttp_request *req) {
-    static const struct field fields[MAX_FIELDS] = {{"username", TEXT, 64}, {"password", PASSWORD, 128}};
-    sqlite3_value *values[MAX_FIELDS] = {0};
     sqlite3_stmt *stmt = NULL;
-    if (!read_fields(db, req, fields, values, 0, 1)) goto done;
-    int rc = sqlite3_prepare_v2(db, "SELECT id,salt,password_hash FROM admins WHERE username=?", -1, &stmt, NULL);
-    if (rc == SQLITE_OK) rc = sqlite3_bind_value(stmt, 1, values[0]);
-    if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
-    if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+    if (sqlite3_prepare_v2(db,
+            "SELECT id,salt,password_hash,@password FROM admins WHERE username=@username",
+            -1, &stmt, NULL) != SQLITE_OK) {
         db_error(db, req);
-        goto done;
+        return;
     }
-    static const unsigned char dummy_salt[SALT_LEN] = {0};
-    unsigned char hash[HASH_LEN];
-    int ok = password_hash((const char *)sqlite3_value_text(values[1]),
-        rc == SQLITE_ROW ? sqlite3_column_blob(stmt, 1) : dummy_salt, hash);
-    int valid = ok && rc == SQLITE_ROW && CRYPTO_memcmp(hash, sqlite3_column_blob(stmt, 2), HASH_LEN) == 0;
-    OPENSSL_cleanse(hash, sizeof(hash));
-    sqlite3_int64 id = valid ? sqlite3_column_int64(stmt, 0) : 0;
+    if (!bind_form(req, stmt, 0)) {
+        sqlite3_finalize(stmt);
+        return;
+    }
+
+    sqlite3_int64 id = 0;
+    int rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW && sqlite3_column_type(stmt, 3) == SQLITE_TEXT) {
+        const char *password = (const char *)sqlite3_column_text(stmt, 3);
+        unsigned char hash[HASH_LEN];
+        if (password && strlen(password) <= 128 && password_hash(password, sqlite3_column_blob(stmt, 1), hash) &&
+                CRYPTO_memcmp(hash, sqlite3_column_blob(stmt, 2), HASH_LEN) == 0)
+            id = sqlite3_column_int64(stmt, 0);
+        OPENSSL_cleanse(hash, sizeof(hash));
+    }
     sqlite3_finalize(stmt);
-    stmt = NULL;
-    if (!ok || (valid && !start_session(db, req, id))) manager_error(req, 500, "Could not create a session");
-    else if (!valid) manager_error(req, 401, "Invalid username or password");
+
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE) db_error(db, req);
+    else if (!id) manager_error(req, 401, "Invalid username or password");
+    else if (!start_session(db, req, id)) manager_error(req, 500, "Could not create a session");
     else json_reply(req, 200, "{\"ok\":true}");
-done:
-    sqlite3_finalize(stmt);
-    free_fields(values);
 }
 
 static void logout(sqlite3 *db, struct evhttp_request *req) {
@@ -313,43 +293,28 @@ static void query(sqlite3 *db, struct evhttp_request *req, const char *sql, sqli
 
 static void write_record(sqlite3 *db, struct evhttp_request *req, const struct resource *res,
         enum evhttp_cmd_type method, sqlite3_int64 id, int self) {
-    sqlite3_value *values[MAX_FIELDS] = {0};
-    sqlite3_stmt *stmt = NULL;
-    if (self && method == EVHTTP_REQ_DELETE) {
+    int deleting = method == EVHTTP_REQ_DELETE;
+    if (self && deleting) {
         manager_error(req, 403, "You cannot delete your own account");
         return;
     }
-    if (method != EVHTTP_REQ_DELETE && !read_fields(db, req, res->fields, values, id != 0, 0)) goto done;
-    if (self && strcmp((const char *)sqlite3_value_text(values[1]), "owner")) {
-        manager_error(req, 403, "You cannot change your own role");
-        goto done;
-    }
-    const char *sql = method == EVHTTP_REQ_DELETE ? res->remove : id ? res->update : res->insert;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) goto fail;
-    if (id && sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":id"), id) != SQLITE_OK) goto fail;
-    for (int i = 0; i < MAX_FIELDS && values[i]; i++) {
-        if (res->fields[i].type == PASSWORD) {
-            if (!bind_password(stmt, (const char *)sqlite3_value_text(values[i]))) goto fail;
-        } else {
-            char param[32];
-            snprintf(param, sizeof(param), ":%s", res->fields[i].name);
-            if (sqlite3_bind_value(stmt, sqlite3_bind_parameter_index(stmt, param), values[i]) != SQLITE_OK) goto fail;
+
+    const char *sql = deleting ? res->remove : id ? res->update : res->insert;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK ||
+            (id && sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":id"), id) != SQLITE_OK)) {
+        db_error(db, req);
+    } else if (deleting || bind_form(req, stmt, self)) {
+        if (sqlite3_step(stmt) != SQLITE_DONE) db_error(db, req);
+        else if (!sqlite3_changes(db)) manager_error(req, 404, "Record not found");
+        else {
+            char json[64];
+            if (!id) id = sqlite3_last_insert_rowid(db);
+            snprintf(json, sizeof(json), "{\"id\":%lld}", (long long)id);
+            json_reply(req, method == EVHTTP_REQ_POST ? 201 : 200, json);
         }
     }
-    if (sqlite3_step(stmt) != SQLITE_DONE) goto fail;
-    if (!sqlite3_changes(db)) manager_error(req, 404, "Record not found");
-    else {
-        char json[64];
-        if (!id) id = sqlite3_last_insert_rowid(db);
-        snprintf(json, sizeof(json), "{\"id\":%lld}", (long long)id);
-        json_reply(req, method == EVHTTP_REQ_POST ? 201 : 200, json);
-    }
-    goto done;
-fail:
-    db_error(db, req);
-done:
     sqlite3_finalize(stmt);
-    free_fields(values);
 }
 
 void manager_api(sqlite3 *db, struct evhttp_request *req, const char *path) {
@@ -389,7 +354,7 @@ void manager_api(sqlite3 *db, struct evhttp_request *req, const char *path) {
     if (slash && slash[1] && slash[1 + strspn(slash + 1, "0123456789")] == '\0') {
         errno = 0;
         id = strtoll(slash + 1, NULL, 10);
-        if (errno || id > MAX_ID) id = 0;
+        if (errno) id = 0;
     }
     if (!res || (slash && !id)) {
         manager_error(req, 404, "Endpoint not found");

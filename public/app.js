@@ -134,7 +134,7 @@ function renderEditor(row) {
                 input.max = "100";
                 input.step = "any";
             } else if (type === "password") {
-                input.minLength = 12;
+                input.minLength = 3;
                 input.autocomplete = "new-password";
             }
         }
